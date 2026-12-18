@@ -11,26 +11,24 @@ def prepareModel(model):
 
     model = ctm.flatten_model(model)
     print("Making nodes...")
-    stepStart = time.time()
+    stepStart = time.perf_counter()
     globalVar.nodes = ctm.make_nodes(model)
     nodes = globalVar.nodes
-    stepEnd = time.time()
-    print("Step time: " + str(stepEnd-stepStart))
-    print("Initializing matrices...")
-    stepStart = time.time()
-    globalVar.GMatrix = ctm.initialize_GC_matrix(nodes)   # Initilize the C matrix as a global variable so that any function can access it and modify it
-    globalVar.CMatrix = ctm.initialize_GC_matrix(nodes)   # Initilize the C matrix as a global variable so that any function can access it and modify it
+    stepEnd = time.perf_counter()
+    print(f"Step time: {(stepEnd - stepStart) * 1000:.3f} ms")
+    print("Initializing power vector...")
+    stepStart = time.perf_counter()
     globalVar.IVector = ctm.initialize_I_vector(nodes)
-    stepEnd = time.time()
-    print("Step time: " + str(stepEnd-stepStart))
+    stepEnd = time.perf_counter()
+    print(f"Step time: {(stepEnd - stepStart) * 1000:.3f} ms")
     print("Making center resistances...")
-    stepStart = time.time()
+    stepStart = time.perf_counter()
     ctm.populate_G_matrix(nodes, model)    
     ctm.populate_C_matrix(nodes, model)
     ctm.populate_I_vector(nodes, model)
 
-    stepEnd = time.time()
-    print("Model prepared! Step time: " + str(stepEnd-stepStart))
+    stepEnd = time.perf_counter()
+    print(f"Model prepared! Step time: {(stepEnd - stepStart) * 1000:.3f} ms")
 
     globalVar.model = model
 
@@ -38,7 +36,8 @@ def prepareModel(model):
 
 # NOTE: make sure to call prepareModel before running the simulation
 
-simStart = time.time()
+
+simStart = time.perf_counter()
 
 # Mandatory run before any simulation
 prepareModel(model)
@@ -58,5 +57,5 @@ stepDefinition = [{"duration": 0.001, "steps": 2}, {"duration": 0.009, "steps": 
 runTransient(stepDefinition, "logs/example_model_transientResult.log")
 
 
-simEnd = time.time()
-print("Done! Simulation ran in " + str(simEnd-simStart) + " seconds")
+simEnd = time.perf_counter()
+print(f"Done! Simulation ran in {(simEnd - simStart) * 1000:.3f} ms")
