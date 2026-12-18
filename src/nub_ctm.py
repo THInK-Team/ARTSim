@@ -1,10 +1,9 @@
 # Author: Adam Corbier (@Ad2Am2)
 
-from copy import deepcopy
-
 import numpy as np
 import scipy
-import scipy.linalg
+import scipy.sparse as sp
+from scipy.sparse.linalg import splu
 import scipy.sparse.linalg
 import time
 
@@ -219,19 +218,18 @@ Output examples:
 [0,3] -- this unit has 2 ground nodes, one on the north border and one on the south border
 [0,1,2,3] -- this unit has 4 ground nodes, on all 4 sides. This can only happen if it is the only unit on the chiplet."""
 def get_ground_nodes(chiplet, unit):
-    northGround = 1 # All side are initialized to be grounded, we will then check for each if it is in fact false
-    eastGround = 1
-    southGround = 1
-    westGround = 1
-    for i in range (len(chiplet)):
-        if ((unit["leftX"] > chiplet[i]["leftX"]) and not(isclose(unit["leftX"], chiplet[i]["leftX"]))): # West border: Go through the leftX of all the units in the chiplet to check if it is smaller than all of them
-            westGround = 0    # If it is not smaller than all of them, then it is not grounded on the west border (assumes chiplet is rectangular). Otherwise, it is. (Every unit has a higher or equal leftX)
-        if (((unit["bottomY"]+unit["height"]) < (chiplet[i]["bottomY"]+chiplet[i]["height"])) and not(isclose(unit["bottomY"]+unit["height"], chiplet[i]["bottomY"]+chiplet[i]["height"]))):   # North border: Go through the topY of all the units in the chiplet to check if it is larger than all of them
-            northGround = 0 # If not, then it is not grounded on the north border (assumes chiplet is rectangular). (Every unit has a lower or equal top Y)
-        if ((unit["bottomY"] > chiplet[i]["bottomY"]) and not(isclose(unit["bottomY"], chiplet[i]["bottomY"]))):   # South border: Go through the bottomY of all the units in the chiplet to check if it is lower than all of them
-            southGround = 0 # If not, then it is not grounded on the south border (assumes chiplet is rectangular). (Every unit has a lower or equal top Y)
-        if (((unit["leftX"]+unit["width"]) < (chiplet[i]["leftX"]+chiplet[i]["width"])) and not(isclose(unit["leftX"]+unit["width"], chiplet[i]["leftX"]+chiplet[i]["width"]))): # East border: Go through the right X of all the units in the chiplet to check if it is higher than all of them
-            eastGround = 0  # If at least one unit's rightX is higher, then it is not grounded to the east border (assumes chiplet is rectangular)
+    # Compare against the chiplet's edges once, instead of against every unit in the chiplet
+    box = get_chiplet_coordinates(chiplet)
+    unitTop = unit["bottomY"] + unit["height"]
+    unitRight = unit["leftX"] + unit["width"]
+    northGround = not (unitTop < box["topY"]
+                       and not isclose(unitTop, box["topY"]))
+    eastGround = not (unitRight < box["rightX"]
+                      and not isclose(unitRight, box["rightX"]))
+    southGround = not (unit["bottomY"] > box["bottomY"]
+                       and not isclose(unit["bottomY"], box["bottomY"]))
+    westGround = not (unit["leftX"] > box["leftX"]
+                      and not isclose(unit["leftX"], box["leftX"]))
     # Create the ouput list
     groundConnections = []
     if northGround:
@@ -316,7 +314,14 @@ def make_layer_nodes(layer, layerIndex, model):
 
 """Function that take a chiplet and returns a dictionary of its leftX, rightX, bottomY, and topY.
 It also inculdes height and width to be able to check for superposition with are_superposed"""
+
+# chiplet doesn't move so we only need to calculate it once
+_chipletCoordsCache = {}
+
+
 def get_chiplet_coordinates(chiplet):
+    if id(chiplet) in _chipletCoordsCache:
+        return _chipletCoordsCache[id(chiplet)]
     leftX = chiplet[0]["leftX"] # Default leftX is the first unit's leftX
     bottomY = chiplet[0]["bottomY"] # Default bottomY is the first unit's bottomY
     rightX = chiplet[0]["leftX"]+chiplet[0]["width"]    # Default rightX is the first unit's rightX
@@ -342,6 +347,7 @@ def get_chiplet_coordinates(chiplet):
         "height": height,
         "width": width
     }
+    _chipletCoordsCache[id(chiplet)] = chipletCoordinates
     return chipletCoordinates
 
 """Function that determines if 2 chiplets are superposed.
@@ -365,39 +371,33 @@ def make_3D_boundary_nodes(topLayer, bottomLayer, topLayerIndex, bottomLayerInde
 
 """Function that returns an array of all the nodes in the model"""
 def make_nodes(model):
+    # start fresh for every model
+    _chipletCoordsCache.clear()
     nodes = []
     for i in range (len(model)):    # For each layer in the model
         nodes.extend(make_layer_nodes(model[i], i, model))
     return nodes
 
-"""Function that initializes the G or C matrix to the correct size according to how many nodes the system has.
-The G and C matrices are the same at initialization, so the function is the same.
-There are as many rows&columns as there are nodes.
-All values are initialized to 0."""
-def initialize_GC_matrix(nodes):
-    # matrix = np.zeros((len(nodes), len(nodes)))
-    matrix = [] # Define the matrix
-    for columns in range (len(nodes)):  # There are as many rows and columns as there are nodes
-        row = []
-        for rows in range (len(nodes)):
-            row.append(0)   # Make row of 0s
-        matrix.append(row)  # Append that row of 0s to the matrix
-    return matrix
-
-
-
 
 """Function that populates the G matrix for a resistance from a center node to the ground, in accordance to the format of MNA (Modified Nodal Analysis) for the solver of the system."""
 def populate_ground_G(centerNodeIndex, groundR):
-    globalVar.GMatrix[centerNodeIndex][centerNodeIndex] += 1/groundR  # G is 1/R. We append the calculated G to ground to the matrix, conforming to the format of MNA.
+    # Sparse: write down (row, col, value) instead of adding into an N x N list
+    globalVar.G_rows.append(centerNodeIndex)
+    globalVar.G_cols.append(centerNodeIndex)
+    globalVar.G_vals.append(1/groundR)
+
 
 """Function that populates the G matrix for a resistance from a center node to a boundary node, in accordance to the format of MNA (Modified Nodal Analysis) for the solver of the system.
 Returns the updated G matrix (G = 1/r)"""
 def populate_center_to_boundary_G(centerNodeIndex, boundaryNodeIndex, r):
-    globalVar.GMatrix[centerNodeIndex][centerNodeIndex] += 1/r
-    globalVar.GMatrix[boundaryNodeIndex][boundaryNodeIndex] += 1/r
-    globalVar.GMatrix[centerNodeIndex][boundaryNodeIndex] += -1/r
-    globalVar.GMatrix[boundaryNodeIndex][centerNodeIndex] += -1/r
+    # written down as (row, col, value)
+    g = 1/r
+    globalVar.G_rows += [centerNodeIndex,
+                         boundaryNodeIndex, centerNodeIndex, boundaryNodeIndex]
+    globalVar.G_cols += [centerNodeIndex,
+                         boundaryNodeIndex, boundaryNodeIndex, centerNodeIndex]
+    globalVar.G_vals += [g, g, -g, -g]
+
 
 """Function that returns an array of the indexes of all the 2D boundary nodes connected to the unit given"""
 def find_unit_boundary_nodes_2D(nodes, unitIndex, chipletIndex, layerIndex):
@@ -427,25 +427,33 @@ def find_unit_boundary_nodes_3D(nodes, unitIndex, chipletIndex, layerIndex):
                         boundaryNodes.append(i) # Append node index to the list
     return boundaryNodes
 
+
+def build_node_lookup(nodes):
+    """Go through the node list ONLY ONCE and remember where each unit's nodes are."""
+    globalVar.centerLookup = {
+    }     # (layer, chiplet, unit) -> index of its center node
+    # (layer, chiplet, unit) -> indexes of its side ground nodes (type 3)
+    globalVar.groundLookup = {}
+    # (layer, chiplet, unit) -> indexes of its top/bottom ground nodes (type 4)
+    globalVar.ground3DLookup = {}
+    for i in range(len(nodes)):
+        key = (nodes[i]["layerIndex"], nodes[i]
+               ["chipletIndex"], nodes[i]["unitIndex"])
+        if nodes[i]["type"] == 0:
+            globalVar.centerLookup.setdefault(key, i)
+        elif nodes[i]["type"] == 3:
+            globalVar.groundLookup.setdefault(key, []).append(i)
+        elif nodes[i]["type"] == 4:
+            globalVar.ground3DLookup.setdefault(key, []).append(i)
+
+
 def find_unit_ground_nodes(nodes, unitIndex, chipletIndex, layerIndex):
-    groundNodes = []
-    for i in range (len(nodes)):    # Check every node in the system
-        if nodes[i].get("layerIndex") == layerIndex:    # If node is in the correct layer
-            if nodes[i].get("chipletIndex") == chipletIndex:    # If node is in the correct chiplet
-                if nodes[i].get("unitIndex") == unitIndex: # If unit is the correct unit
-                    if nodes[i].get("type") == 3:   # If this node is a 2D ground node
-                        groundNodes.append(i) # Append node index to the list
-    return groundNodes
+    return globalVar.groundLookup.get((layerIndex, chipletIndex, unitIndex), [])
+
 
 def find_unit_ground_nodes_3D(nodes, unitIndex, chipletIndex, layerIndex):
-    groundNodes = []
-    for i in range (len(nodes)):    # Check every node in the system
-        if nodes[i].get("layerIndex") == layerIndex:    # If node is in the correct layer
-            if nodes[i].get("chipletIndex") == chipletIndex:    # If node is in the correct chiplet
-                if nodes[i].get("unitIndex") == unitIndex: # If unit is the correct unit
-                    if nodes[i].get("type") == 4:   # If this node is a 3D ground node
-                        groundNodes.append(i) # Append node index to the list
-    return groundNodes
+    return globalVar.ground3DLookup.get((layerIndex, chipletIndex, unitIndex), [])
+
 
 """Function that finds the area at the top of a unit that is connected to ground (not connected to any unit on top), then accordingly calculates the resistance to ground of the unit to the top side.
 find_unit_top_ground_R gives non-infinite but very large resistance if not connected to ground (which is good/normal because that means no 1/0 in the R calculation"""
@@ -512,10 +520,18 @@ def make_ground_node_3D(unitIndex, chipletIndex, layerIndex, side, area):
 
 def make_unit_ground_nodes_3D(unitIndex, chipletIndex, layerIndex, model):
     groundNodes = []
-    if find_unit_bottom_ground_area(layerIndex, chipletIndex, unitIndex, model) > 0:
-        groundNodes.append(make_ground_node_3D(unitIndex, chipletIndex, layerIndex, 0, find_unit_bottom_ground_area(layerIndex, chipletIndex, unitIndex, model)))
-    if find_unit_top_ground_area(layerIndex, chipletIndex, unitIndex, model) > 0:
-        groundNodes.append(make_ground_node_3D(unitIndex, chipletIndex, layerIndex, 1, find_unit_top_ground_area(layerIndex, chipletIndex, unitIndex, model)))
+    bottomArea = find_unit_bottom_ground_area(
+        # compute once, reuse from there
+        layerIndex, chipletIndex, unitIndex, model)
+    if bottomArea > 0:
+        groundNodes.append(make_ground_node_3D(
+            unitIndex, chipletIndex, layerIndex, 0, bottomArea))
+
+    topArea = find_unit_top_ground_area(
+        layerIndex, chipletIndex, unitIndex, model)
+    if topArea > 0:
+        groundNodes.append(make_ground_node_3D(
+            unitIndex, chipletIndex, layerIndex, 1, topArea))
     return groundNodes
 
 
@@ -596,19 +612,25 @@ def calculate_capacitance(volumetricHeatCapacity, thickness, height, width):
 
 """Function that populates the C matrix for a capacitor from a center node to the ground, in accordance to the format of MNA (Modified Nodal Analysis) for the solver of the system."""
 def populate_ground_C(centerNodeIndex, c):
-    globalVar.CMatrix[centerNodeIndex][centerNodeIndex] += c
+    # C only has diagonal entries, so a 1-D vector is enough
+    globalVar.CVector[centerNodeIndex] += c
+
 
 """Function that returns the capacitance to ground of the given unit"""
 def get_unit_capacitance(unit):
     return calculate_capacitance(unit["volumetricHeatCapacity"], unit["thickness"], unit["height"], unit["width"])
 
-"""Function that creates and populates the C matrix used by the MNA solver for the whole system.
-After calling this function, the matrix is ready to be sent to the solver."""
+
+"""Store the diagonal thermal capacitances in a 1-D vector."""
+
+
 def populate_C_matrix(nodes, model):
-    globalVar.CMatrix = initialize_GC_matrix(nodes)   # Initilize the C matrix as a global variable so that any function can access it and modify it
+    globalVar.CVector = np.zeros(len(nodes))
+
     for i in range (len(nodes)):    # Go through each node in the system
         if nodes[i]["type"] == 0:   # If the node is a center node. All capacitances are connected to exactly one center node and to ground, so by populating for each center node, we have populated the whole system. 
             populate_ground_C(i, get_unit_capacitance(model[nodes[i]["layerIndex"]][nodes[i]["chipletIndex"]][nodes[i]["unitIndex"]]))  # Populate the C matrix for the capacitance to ground connected to that center node.
+
 
 """Function that initializes the I vector, representing the power Dissipation in the thermal model, and the current sources in the electrical model.
 It is a vector where each index represents a node, it is therefore as long as there are nodes.
@@ -657,63 +679,43 @@ def populate_I_vector_vector_transient(nodes, model, steps):
 # Solvers
 
 def solve_steady_state():
-    return scipy.sparse.linalg.spsolve(globalVar.GMatrix, globalVar.IVector)
+    # GMatrix is already sparse (CSC), so SciPy no longer converts it or warns
+    return scipy.sparse.linalg.spsolve(globalVar.GMatrix, np.array(globalVar.IVector, dtype=float))
 
 
-
-
-def divideMatrix(matrix, constant):
-    dividedMatrix = deepcopy(matrix) # Create a dummy variable so that global variables are not modified by this function
-    for i in range(len(dividedMatrix)):
-        for j in range(len(dividedMatrix[i])):
-            dividedMatrix[i][j] = dividedMatrix[i][j] / constant
-    return dividedMatrix
-
-
-def bEuler(nSteps, timeStep, GMatrix, CMatrix, IVector, oldX):
-    # If not nSteps as input, then nSteps = (t2-t1)/h
-    h = timeStep / nSteps
-    # t2-t1 is the time interval between 2 lines
-    # inputs: nSteps, timeInt
-    # h=timeInt/nSteps
-    XVector = []
-    for i in range(1):
-        # print("Backwards Euler progress: " + str(i*100/nSteps) + "%")
-        # print("Computing step "+str(i)+"...")
-        # oldX = np.zeros(len(GMatrix))
-        A = np.add(GMatrix, divideMatrix(CMatrix, h))
-        C = np.array(divideMatrix(CMatrix, h)).dot(oldX)
-        B = np.add(IVector, C)
-        newX = np.linalg.solve(A,B)
-        XVector.append(newX)
-        oldX = newX
-        # printInfo(newX, nodes, model)
-    return newX
-
-
-
-def doBeuler(GMatrix, CMatrix, IVectorVector, initTempVector, stepDefinition):
+def doBeuler(GMatrix, CVector, IVectorVector, initTempVector, stepDefinition):
+    # Backward Euler:  (G + C/h) * T_new = I + (C/h) * T_old
+    # The left side only depends on h, so factor it ONCE per phase and reuse it for every substep.
     tTempVector = []
+    oldX = np.array(initTempVector, dtype=float)
     for i in range(len(stepDefinition)):
+        h = stepDefinition[i]["duration"] / \
+            stepDefinition[i]["steps"]   # same h as the old bEuler
 
+        factorStart = time.perf_counter()
+        # C/h as a 1-D vector (no copies of an N x N matrix)
+        Ch = CVector / h
+
+        # slow part here: once per phase
+        lu = splu((GMatrix + sp.diags(Ch)).tocsc())
+        factorEnd = time.perf_counter()
+        print(
+            f"Factoring for step {i+1}: {(factorEnd - factorStart) * 1000:.3f} ms")
+
+        I = np.array(IVectorVector[i], dtype=float)
         for j in range(stepDefinition[i]["steps"]):
-            
-            stepStartTime = time.time()
+            stepStartTime = time.perf_counter()
             progress = (i*100/len(stepDefinition)) + (j*100/stepDefinition[i]["steps"])/len(stepDefinition)
             print("Backwards Euler progress: " + str(progress) + "%")
             print("Computing step "+str(i+1)+", substep "+str(j+1)+"...")
 
-            if (len(tTempVector) == 0):
-                initTempVector = initTempVector
-            else:
-                initTempVector = tTempVector[-1]
-            
-            tTempVector.append(bEuler(stepDefinition[i]["steps"], stepDefinition[i]["duration"], GMatrix, CMatrix, IVectorVector[i], initTempVector))
+            # fast part: every substep
+            newX = lu.solve(I + Ch * oldX)
+            tTempVector.append(newX)
+            oldX = newX
 
-            stepEndTime = time.time()
-
-            print("Step time: " + str(stepEndTime-stepStartTime) + " seconds", end='\n')
-
+            stepEndTime = time.perf_counter()
+            print(f"Step time: {(stepEndTime - stepStartTime) * 1000:.3f} ms")
 
     return tTempVector
 
@@ -927,14 +929,17 @@ def find_center_nodes(nodes):
 """Function that creates and populates the G matrix used by the MNA solver for the whole system.
 After calling this function, the matrix is ready to be sent to the solver."""
 def populate_G_matrix(nodes, model):
+    # one pass over the nodes, used by all the find_* functions
+    build_node_lookup(nodes)
+    globalVar.G_rows, globalVar.G_cols, globalVar.G_vals = [], [], []
     centerNodes = find_center_nodes(nodes)
     for i in range(len(centerNodes)):   # All resistances are connected to exactly one center node, so by populating for each center node, we have populated the whole system.
         make_center_node_resistances(nodes[centerNodes[i]], centerNodes[i], nodes, model)   # Populate the G matrix for all resistances connected to that center node.
-
-
+    # Build the sparse matrix once. Repeated (row, col) pairs are added together, exactly like the old "+=".
+    N = len(nodes)
+    globalVar.GMatrix = sp.csc_matrix(
+        (globalVar.G_vals, (globalVar.G_rows, globalVar.G_cols)), shape=(N, N))
 
 
 def find_unit_center_node_index(layerIndex, chipletIndex, unitIndex, nodes):
-    for i in range (len(nodes)):
-        if nodes[i]["layerIndex"] == layerIndex and nodes[i]["chipletIndex"] == chipletIndex and nodes[i]["unitIndex"] == unitIndex:
-            return i
+    return globalVar.centerLookup[(layerIndex, chipletIndex, unitIndex)]

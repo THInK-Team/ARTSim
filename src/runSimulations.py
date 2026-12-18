@@ -11,14 +11,14 @@ def runSteadyState(logsFile):
     model = globalVar.model
     
     print("Solving steady state...")
-    stepStart = time.time()
+    stepStart = time.perf_counter()
 
     ssTempVector = ctm.solve_steady_state()
 
     ssTempVector = [x + globalVar.baseTemp for x in ssTempVector]
 
-    stepEnd = time.time()
-    print("Step time: " + str(stepEnd-stepStart))
+    stepEnd = time.perf_counter()
+    print(f"Step time: {(stepEnd - stepStart) * 1000:.3f} ms")
     ctm.printInfo(ssTempVector, nodes, model, logsFile)
     
 
@@ -34,7 +34,7 @@ def runTransient(stepDefinition, logsFile):
     nodes = globalVar.nodes
     model = globalVar.model
     GMatrix = globalVar.GMatrix
-    CMatrix = globalVar.CMatrix
+    CVector = globalVar.CVector
 
 
     steps = len(stepDefinition)
@@ -48,7 +48,7 @@ def runTransient(stepDefinition, logsFile):
     
 
 
-    ttemp = ctm.doBeuler(GMatrix, CMatrix, globalVar.IVectorVector, initTempVector, stepDefinition)
+    ttemp = ctm.doBeuler(GMatrix, CVector, globalVar.IVectorVector, initTempVector, stepDefinition)
 
     for i in range(len(ttemp)):
         ttemp[i] = [x + globalVar.baseTemp for x in ttemp[i]]
